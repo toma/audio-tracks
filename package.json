@@ -1,0 +1,35 @@
+{
+  "name": "@toma.com/call-tracks",
+  "version": "0.1.0",
+  "description": "Timestamped audio tracks, playback marks, interruption and mixing for voice calls.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/toma/call-tracks.git"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "demo": "node examples/demo.mjs"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}
