@@ -1,12 +1,12 @@
 {
-  "name": "@toma.com/call-tracks",
-  "version": "0.1.0",
-  "description": "Timestamped audio tracks, playback marks, interruption and mixing for voice calls.",
+  "name": "@toma.com/audio-tracks",
+  "version": "0.2.0",
+  "description": "Align, edit and mix named PCM tracks on a bounded sample clock. Render mono or stereo WAV without runtime dependencies.",
   "type": "module",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/toma/call-tracks.git"
+    "url": "git+https://github.com/toma/audio-tracks.git"
   },
   "exports": {
     ".": {
@@ -18,6 +18,7 @@
   "types": "./dist/index.d.ts",
   "files": [
     "dist",
+    "docs/figures/*.svg",
     "README.md",
     "LICENSE"
   ],
@@ -26,8 +27,10 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test test/*.test.mjs",
-    "demo": "node examples/demo.mjs"
+    "test": "npm run build && npm run test:types && node --test test/*.test.mjs && node examples/figures.mjs --check",
+    "test:types": "tsc --noEmit --strict --target ES2022 --module NodeNext test/consumer.ts",
+    "demo": "node examples/demo.mjs",
+    "figures": "node examples/figures.mjs"
   },
   "devDependencies": {
     "typescript": "5.9.3"

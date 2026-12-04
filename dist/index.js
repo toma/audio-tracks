@@ -1,166 +1,112 @@
-export { pcm16Wav } from "./wav.js";
-function finite(value, label) {
-    if (!Number.isFinite(value))
-        throw new RangeError(`${label} must be finite`);
-    return value;
-}
-/** A bounded, interleaved PCM16 timeline. One instance per call; no implicit clock or I/O. */
-export class CallTracks {
-    sampleRate;
-    #names;
-    #positions = new Map();
-    #ends;
-    #samples;
-    #frames;
-    #origin;
-    #marks = [];
+import { finite, SampleClock } from "./clock.js";
+import { MarkerQueue } from "./markers.js";
+import { PcmRing } from "./pcm-ring.js";
+import { pcm16Wav } from "./wav.js";
+export { pcm16Wav };
+/** A bounded PCM16 timeline for named, independently editable mono sources. No I/O or implicit clock. */
+export class AudioTracks {
+    #clock;
+    #tracks = new Map();
+    #marks = new MarkerQueue();
     constructor({ tracks, sampleRate, capacityMs, startMs = 0, }) {
-        if (!Number.isSafeInteger(sampleRate) ||
-            sampleRate < 1 ||
-            sampleRate > 192000)
-            throw new RangeError("sampleRate must be 1–192000 Hz");
         if (!tracks.length ||
-            tracks.some((name) => typeof name !== "string" || !name) ||
+            tracks.some((n) => typeof n !== "string" || !n) ||
             new Set(tracks).size !== tracks.length)
-            throw new Error("Track names must be nonempty and unique");
-        this.sampleRate = sampleRate;
-        this.#names = [...tracks];
-        this.#origin = finite(startMs, "startMs");
-        this.#frames = Math.ceil((finite(capacityMs, "capacityMs") * sampleRate) / 1000);
-        const slots = this.#frames * tracks.length;
-        if (this.#frames < 1 || !Number.isSafeInteger(slots) || slots > 0x3fffffff)
-            throw new RangeError("Invalid PCM capacity");
-        this.#samples = new Int16Array(slots);
-        this.#ends = tracks.map(() => 0);
-        tracks.forEach((name, i) => this.#positions.set(name, i));
+            throw new RangeError("Track names must be nonempty and unique");
+        this.#clock = new SampleClock(sampleRate, capacityMs, startMs, tracks.length);
+        for (const name of tracks)
+            this.#tracks.set(name, new PcmRing(this.capacityFrames));
+    }
+    get sampleRate() {
+        return this.#clock.rate;
     }
     get startMs() {
-        return this.#origin;
+        return this.#clock.time(0);
     }
     get capacityFrames() {
-        return this.#frames;
+        return this.#clock.capacity;
     }
     get byteLength() {
-        return this.#samples.byteLength;
+        return (this.capacityFrames * this.#tracks.size * Int16Array.BYTES_PER_ELEMENT);
     }
-    #index(name) {
-        const index = this.#positions.get(name);
-        if (index === undefined)
-            throw new Error(`Unknown track: ${name}`);
-        return index;
-    }
-    #frame(atMs) {
-        const frame = ((finite(atMs, "timestamp") - this.#origin) * this.sampleRate) / 1000;
-        // Snap only numerical roundoff at a sample boundary, not arbitrary sub-frame times.
-        const nearest = Math.round(frame);
-        return Math.abs(frame - nearest) <= 1e-8 ? nearest : Math.floor(frame);
-    }
-    #time(frame) {
-        return this.#origin + (frame * 1000) / this.sampleRate;
+    #get(name) {
+        const source = this.#tracks.get(name);
+        if (!source)
+            throw new RangeError(`Unknown track: ${name}`);
+        return source;
     }
     endMs(track) {
-        return this.#time(this.#ends[this.#index(track)]);
+        return this.#clock.time(this.#get(track).end);
     }
-    #write(index, frame, pcm) {
-        if (frame < 0 || frame + pcm.length > this.#frames)
-            throw new RangeError("Audio outside the timeline; export and compact first");
-        if (!pcm.length)
-            return;
-        const stride = this.#names.length;
-        for (let i = 0, to = frame * stride + index; i < pcm.length; i++, to += stride)
-            this.#samples[to] = pcm[i];
-        this.#ends[index] = Math.max(this.#ends[index], frame + pcm.length);
-    }
-    /** Overwrite exactly this interval; a late packet does not shorten a track. */
+    /** Overwrite only the addressed samples; late arrivals do not shorten a track. */
     insert(track, pcm, atMs) {
-        this.#write(this.#index(track), this.#frame(atMs), pcm);
+        this.#get(track).write(this.#clock.offset(atMs), pcm);
     }
-    /** Append on the sample clock, without cumulative timestamp rounding. */
+    /** Append on the sample clock, without accumulating packet-duration rounding. */
     append(track, pcm) {
-        const i = this.#index(track);
-        this.#write(i, this.#ends[i], pcm);
+        const source = this.#get(track);
+        source.write(source.end, pcm);
     }
-    /** Half-open [start, end). Unwritten or discarded frames read as zero. */
+    /** Copy [startMs, endMs); gaps and discarded frames read as silence. */
     sample(track, startMs, endMs) {
-        const index = this.#index(track);
-        const start = this.#frame(startMs), end = this.#frame(endMs);
-        if (endMs < startMs || end - start > this.#frames)
-            throw new RangeError("Invalid or oversized sample window");
-        const output = new Int16Array(end - start);
-        const stop = Math.min(this.#ends[index], end);
-        for (let i = Math.max(0, start); i < stop; i++)
-            output[i - start] = this.#samples[i * this.#names.length + index];
-        return output;
+        const { start, length } = this.#clock.window(startMs, endMs);
+        return this.#get(track).read(start, length);
     }
-    /** Sum weighted tracks and saturate once, after mixing. Gains are linear, not decibels. */
-    mix(startMs, endMs, tracks = this.#names.map((track) => ({ track }))) {
-        const start = this.#frame(startMs), end = this.#frame(endMs);
-        if (endMs < startMs || end - start > this.#frames)
-            throw new RangeError("Invalid or oversized mix window");
-        const sums = new Float64Array(end - start);
-        for (const { track, gain = 1 } of tracks) {
-            finite(gain, "gain");
-            const samples = this.sample(track, startMs, endMs);
-            for (let i = 0; i < samples.length; i++)
-                sums[i] += samples[i] * gain;
+    /** Sum selected sources with linear gains; round and saturate once, after mixing. */
+    mix(startMs, endMs, tracks) {
+        const { start, length } = this.#clock.window(startMs, endMs);
+        const sum = new Float64Array(length);
+        if (tracks === undefined) {
+            for (const source of this.#tracks.values())
+                source.addTo(sum, start, 1);
         }
-        return Int16Array.from(sums, (value) => Math.min(32767, Math.max(-32768, Math.round(value))));
+        else {
+            for (const { track, gain = 1 } of tracks)
+                this.#get(track).addTo(sum, start, finite(gain, "gain"));
+        }
+        return Int16Array.from(sum, (n) => Math.min(32767, Math.max(-32768, Math.round(n))));
     }
-    /** Keep an optional fade starting at the cut. Marks are independent; clear them explicitly. */
+    /** Render a mono mix (default) or isolate a named source on each stereo channel. */
+    renderWav(startMs, endMs, layout = { mode: "mix" }) {
+        if (layout.mode === "mix")
+            return pcm16Wav([this.mix(startMs, endMs, layout.tracks)], this.sampleRate);
+        if (layout.mode === "stereo")
+            return pcm16Wav([
+                this.sample(layout.left, startMs, endMs),
+                this.sample(layout.right, startMs, endMs),
+            ], this.sampleRate);
+        throw new RangeError("Unknown WAV layout");
+    }
+    /** Remove a track's tail, optionally retaining a linear fade starting at the cut. */
     clearAfter(track, atMs, fadeMs = 0) {
         if (finite(fadeMs, "fadeMs") < 0)
             throw new RangeError("Negative fade");
-        const index = this.#index(track), end = this.#ends[index];
-        const start = Math.max(0, this.#frame(atMs));
-        if (start >= end)
-            return;
-        const length = Math.min(end - start, Math.round((fadeMs * this.sampleRate) / 1000));
-        for (let i = start; i < end; i++) {
-            const p = i * this.#names.length + index;
-            this.#samples[p] =
-                i - start < length && length > 1
-                    ? Math.round(this.#samples[p] * (1 - (i - start) / (length - 1)))
-                    : 0;
-        }
-        this.#ends[index] = start + length;
+        this.#get(track).cut(this.#clock.offset(atMs), Math.round((fadeMs * this.sampleRate) / 1000));
     }
     mark(track, value, atMs = this.endMs(track)) {
-        this.#index(track);
-        if (finite(atMs, "atMs") < this.#origin)
+        this.#get(track);
+        if (finite(atMs, "atMs") < this.startMs)
             throw new RangeError("Mark precedes retained audio");
-        this.#marks.push({ track, atMs, value });
+        this.#marks.push(track, value, atMs);
     }
-    /** Drain due marks in chronological order; equal times retain insertion order. */
+    /** Drain due markers exactly once; equal times retain their insertion order. */
     popMarks(throughMs, track) {
-        finite(throughMs, "throughMs");
         if (track !== undefined)
-            this.#index(track);
-        const due = [], keep = [];
-        for (const mark of this.#marks)
-            ((track === undefined || mark.track === track) && mark.atMs <= throughMs
-                ? due
-                : keep).push(mark);
-        this.#marks = keep;
-        return due.sort((a, b) => a.atMs - b.atMs);
+            this.#get(track);
+        return this.#marks.drain(finite(throughMs, "throughMs"), track);
     }
     clearMarksAtOrAfter(track, atMs) {
-        this.#index(track);
-        finite(atMs, "atMs");
-        const before = this.#marks.length;
-        this.#marks = this.#marks.filter((mark) => mark.track !== track || mark.atMs < atMs);
-        return before - this.#marks.length;
+        this.#get(track);
+        return this.#marks.cancel(track, finite(atMs, "atMs"));
     }
-    /** Reclaim storage in place. Export the prefix first if you need a complete recording. */
+    /** Drop the prefix from all rings. Export it first to keep a complete recording. */
     compact(beforeMs) {
-        const frames = this.#frame(beforeMs);
+        const frames = this.#clock.offset(beforeMs);
         if (frames <= 0)
             return;
-        const slots = Math.min(frames, this.#frames) * this.#names.length;
-        this.#samples.copyWithin(0, slots);
-        this.#samples.fill(0, this.#samples.length - slots);
-        this.#origin = this.#time(frames);
-        for (let i = 0; i < this.#ends.length; i++)
-            this.#ends[i] = Math.max(0, this.#ends[i] - frames);
-        this.#marks = this.#marks.filter((mark) => mark.atMs >= this.#origin);
+        for (const source of this.#tracks.values())
+            source.discard(frames);
+        this.#clock.advance(frames);
+        this.#marks.discardBefore(this.startMs);
     }
 }

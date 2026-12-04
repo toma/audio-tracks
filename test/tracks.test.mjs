@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CallTracks, pcm16Wav } from "@toma.com/call-tracks";
+import { AudioTracks, pcm16Wav } from "@toma.com/audio-tracks";
 const track = (extra = {}) =>
-  new CallTracks({
+  new AudioTracks({
     tracks: ["left", "right"],
     sampleRate: 1000,
     capacityMs: 8,
@@ -42,7 +42,7 @@ test("weighted mixes saturate and do not mutate tracks", () => {
   );
   assert.deepEqual([...t.sample("right", 0, 2)], [30000, -30000]);
 });
-test("interruption can hard-cut or fade only one speaker; silence does not reappear on append", () => {
+test("a hard cut or fade edits only one source; discarded audio stays silent on append", () => {
   const t = track();
   t.append("left", pcm(10, 10, 10, 10, 10, 10));
   t.append("right", pcm(50, 50, 50));
@@ -104,7 +104,7 @@ test("compacting beyond retained data resets all tracks to the new origin", () =
   assert.equal(t.endMs("left"), 50);
   assert.deepEqual([...t.sample("right", 49, 52)], [0, 2, 0]);
 });
-test("fractional millisecond input is aligned to a sample at telephone rate", () => {
+test("fractional millisecond input is aligned to a sample boundary", () => {
   const t = track({ sampleRate: 8000 });
   t.insert("left", pcm(43), 0.125);
   assert.deepEqual([...t.sample("left", 0, 0.25)], [0, 43]);

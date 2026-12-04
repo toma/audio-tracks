@@ -1,43 +1,51 @@
-export { pcm16Wav } from "./wav.js";
-export interface CallTracksOptions<N extends string> {
+import { type TrackMark } from "./markers.js";
+import { pcm16Wav } from "./wav.js";
+export { pcm16Wav };
+export type { TrackMark };
+export interface AudioTracksOptions<N extends string = string> {
     tracks: readonly N[];
     sampleRate: number;
     capacityMs: number;
-    /** All times use the same millisecond clock; zero is convenient for replay. */
+    /** All timestamps share this clock, in milliseconds. Use zero for a replay. */
     startMs?: number;
 }
-export interface TrackMark<N extends string, M> {
-    track: N;
-    atMs: number;
-    value: M;
-}
-export interface MixTrack<N extends string> {
+export interface MixTrack<N extends string = string> {
     track: N;
     gain?: number;
 }
-/** A bounded, interleaved PCM16 timeline. One instance per call; no implicit clock or I/O. */
-export declare class CallTracks<N extends string = string, M = string> {
+export type WavLayout<N extends string = string> = {
+    mode: "mix";
+    tracks?: readonly MixTrack<N>[];
+} | {
+    mode: "stereo";
+    left: N;
+    right: N;
+};
+/** A bounded PCM16 timeline for named, independently editable mono sources. No I/O or implicit clock. */
+export declare class AudioTracks<N extends string = string, M = string> {
     #private;
-    readonly sampleRate: number;
-    constructor({ tracks, sampleRate, capacityMs, startMs, }: CallTracksOptions<N>);
+    constructor({ tracks, sampleRate, capacityMs, startMs, }: AudioTracksOptions<N>);
+    get sampleRate(): number;
     get startMs(): number;
     get capacityFrames(): number;
     get byteLength(): number;
     endMs(track: N): number;
-    /** Overwrite exactly this interval; a late packet does not shorten a track. */
+    /** Overwrite only the addressed samples; late arrivals do not shorten a track. */
     insert(track: N, pcm: Int16Array, atMs: number): void;
-    /** Append on the sample clock, without cumulative timestamp rounding. */
+    /** Append on the sample clock, without accumulating packet-duration rounding. */
     append(track: N, pcm: Int16Array): void;
-    /** Half-open [start, end). Unwritten or discarded frames read as zero. */
+    /** Copy [startMs, endMs); gaps and discarded frames read as silence. */
     sample(track: N, startMs: number, endMs: number): Int16Array;
-    /** Sum weighted tracks and saturate once, after mixing. Gains are linear, not decibels. */
+    /** Sum selected sources with linear gains; round and saturate once, after mixing. */
     mix(startMs: number, endMs: number, tracks?: readonly MixTrack<N>[]): Int16Array;
-    /** Keep an optional fade starting at the cut. Marks are independent; clear them explicitly. */
+    /** Render a mono mix (default) or isolate a named source on each stereo channel. */
+    renderWav(startMs: number, endMs: number, layout?: WavLayout<N>): Uint8Array;
+    /** Remove a track's tail, optionally retaining a linear fade starting at the cut. */
     clearAfter(track: N, atMs: number, fadeMs?: number): void;
     mark(track: N, value: M, atMs?: number): void;
-    /** Drain due marks in chronological order; equal times retain insertion order. */
+    /** Drain due markers exactly once; equal times retain their insertion order. */
     popMarks(throughMs: number, track?: N): TrackMark<N, M>[];
     clearMarksAtOrAfter(track: N, atMs: number): number;
-    /** Reclaim storage in place. Export the prefix first if you need a complete recording. */
+    /** Drop the prefix from all rings. Export it first to keep a complete recording. */
     compact(beforeMs: number): void;
 }
