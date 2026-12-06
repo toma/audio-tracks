@@ -14,6 +14,12 @@ Imagine a podcast intro: the music starts at **0 ms**, the host comes in at **60
 
 ## Install and try it
 
+Install from GitHub with **Bun** or **npm** (choose one):
+
+```sh
+bun add github:toma/audio-tracks
+```
+
 ```sh
 npm install github:toma/audio-tracks
 ```
